@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Realistic Beating Heart — Web App</title>
+<style>
+  :root{
+    --bg: #07060a;
+    --panel: rgba(255,255,255,0.03);
+    --accent: #ff3b3b;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial}
+  body{
+    background: radial-gradient(1200px 600px at 10% 15%, rgba(255,20,60,0.06), transparent),
+                radial-gradient(900px 400px at 90% 85%, rgba(30,80,255,0.03), transparent),
+                var(--bg);
+    color:#eee;display:flex;align-items:center;justify-content:center;
+    padding:24px;
+  }
+  .app{
+    width:100%; max-width:1100px; display:grid; grid-template-columns: 1fr 320px; gap:20px; align-items:start;
+  }
+  .card{
+    background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));
+    border-radius:12px; padding:14px; box-shadow: 0 6px 30px rgba(0,0,0,0.6);
+  }
+  .canvas-wrap{position:relative; aspect-ratio: 3/4; min-height:640px;}
+  canvas{width:100%;height:100%;display:block;border-radius:10px;background:linear-gradient(180deg,#0f0f12, #09080a);}
+  .controls{display:flex;flex-direction:column;gap:12px}
+  .control-row{display:flex;gap:8px;align-items:center}
+  label{font-size:13px;color:#cfcfe6;min-width:110px}
+  input[type=range]{flex:1}
+  button{padding:8px 12px;border-radius:8px;border:0;background:var(--accent);color:white;cursor:pointer}
+  small{display:block;color:#b7b7c6}
+  .legend{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+  .chip{display:inline-flex;align-items:center;gap:8px;padding:6px 8px;border-radius:12px;background:rgba(255,255,255,0.02);font-size:13px}
+  .chip .dot{width:12px;height:12px;border-radius:50%}
+  footer{margin-top:12px;font-size:12px;color:#9b9bb0}
+</style>
+</head>
+<body>
+  <div class="app">
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:8px">
+        <h2 style="margin:0;font-weight:600">Realistic Beating Heart — Interactive</h2>
+        <small style="opacity:0.8">2D anatomical schematic with animated blood flow</small>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="heartCanvas"></canvas>
+      </div>
+
+      <footer>
+        Tip: drag "Beat Strength" and "Flow Speed" to adjust animation. Uses HTML5 Canvas, runs fully in your browser.
+      </footer>
+    </div>
+
+    <div class="card controls">
+      <div class="control-row">
+        <label>Beat Strength</label>
+        <input id="beatStrength" type="range" min="0" max="1" step="0.01" value="0.72">
+      </div>
+      <div class="control-row">
+        <label>Beat Rate (BPM)</label>
+        <input id="bpm" type="range" min="30" max="140" step="1" value="72">
+      </div>
+      <div class="control-row">
+        <label>Flow Speed</label>
+        <input id="flowSpeed" type="range" min="0" max="3" step="0.05" value="1.0">
+      </div>
+      <div class="control-row">
+        <label>Particle Density</label>
+        <input id="density" type="range" min="0" max="2" step="0.01" value="0.8">
+      </div>
+
+      <div style="display:flex;gap:8px">
+        <button id="toggleBtn">Pause</button>
+        <button id="resetBtn" style="background:#2c3e50">Reset View</button>
+      </div>
+
+      <div style="margin-top:8px">
+        <div class="legend">
+          <div class="chip"><span class="dot" style="background: #d74b4b"></span> Oxygenated blood (arterial)</div>
+          <div class="chip"><span class="dot" style="background: #4da3ff"></span> Deoxygenated blood (venous)</div>
+          <div class="chip"><span class="dot" style="background: #f5d9e0"></span> Tissue highlights</div>
+        </div>
+      </div>
+
+      <div style="margin-top:10px">
+        <small>Anatomy included: Right Atrium (RA), Right Ventricle (RV), Left Atrium (LA), Left Ventricle (LV), Superior/Inferior Vena Cava, Pulmonary Artery/Veins, Aorta. This is a realistic-styled schematic for visualization — not a medical simulation.</small>
+      </div>
+    </div>
+  </div>
+
+<script>
+/*
+ Realistic Beating Heart — Canvas Web App
+ - Draws layered heart silhouette with shading
+ - Animates ventricles beating using scale + vertex wobble
+ - Simulates blood particle streams along bezier vessel paths
+ - Controls: beat strength, bpm, flow speed, particle density
+*/
+
+// get canvas and context
+const canvas = document.getElementById('heartCanvas');
+const ctx = canvas.getContext('2d', { alpha: true });
+
+// resolution handling
+function resize() {
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.round(rect.width * devicePixelRatio);
+  canvas.height = Math.round(rect.height * devicePixelRatio);
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+}
+new ResizeObserver(resize).observe(canvas);
+resize();
+
+// controls
+const beatStrengthEl = document.getElementById('beatStrength');
+const bpmEl = document.getElementById('bpm');
+const flowSpeedEl = document.getElementById('flowSpeed');
+const densityEl = document.getElementById('density');
+const toggleBtn = document.getElementById('toggleBtn');
+const resetBtn = document.getElementById('resetBtn');
+
+let running = true;
+toggleBtn.onclick = () => { running = !running; toggleBtn.textContent = running ? 'Pause' : 'Play'; };
+resetBtn.onclick = () => { beatStrengthEl.value = 0.72; bpmEl.value = 72; flowSpeedEl.value = 1.0; densityEl.value = 0.8; };
+
+// normalized coordinate helpers
+function vw(x){ return x * canvas.width / canvas.clientWidth; }
+function vh(y){ return y * canvas.height / canvas.clientHeight; }
+
+// define heart base shape using relative coordinates (centered)
+const W = 600; // logical drawing size (we will fit to canvas)
+const H = 800;
+const center = { x: W/2, y: H/2 + 40 };
+
+// Helper: cubic bezier path evaluation
+function cubic(p0,p1,p2,p3,t){
+  const u = 1-t;
+  return {
+    x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
+    y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y
+  };
+}
+
+// Define detailed anatomical bezier outlines for heart silhouette & vessels
+// Coordinates are in the W x H space (approximate anatomical layout)
+
+const heartOutline = [
+  // left rounded bulb (left ventricle & atrium region)
+  {x: center.x + 90, y: center.y - 160},
+  {x: center.x + 210, y: center.y - 58},
+  {x: center.x + 160, y: center.y + 120},
+  {x: center.x + 20,  y: center.y + 220},
+
+  // bottom tip (apex)
+  {x: center.x - 12,  y: center.y + 260},
+  {x: center.x - 92,  y: center.y + 205},
+  {x: center.x - 160, y: center.y + 80},
+  {x: center.x - 124, y: center.y - 10},
+
+  // right bulb (right ventricle & atrium)
+  {x: center.x - 98,  y: center.y - 120},
+  {x: center.x - 20,  y: center.y - 200},
+  {x: center.x + 60,  y: center.y - 210},
+  {x: center.x + 90,  y: center.y - 160}
+];
+
+// Vessels as arrays of cubic segments (start to end). Each vessel: list of control points for path sampling
+const vessels = {
+  svc: { color: '#4da3ff', // superior vena cava -> RA
+    pts: [
+      {x: center.x - 250, y: center.y - 340},
+      {x: center.x - 220, y: center.y - 220},
+      {x: center.x - 190, y: center.y - 120},
+      {x: center.x - 120, y: center.y - 20}
+    ],
+    thickness: 24
+  },
+  ivc: { color: '#4da3ff', // inferior vena cava -> RA
+    pts: [
+      {x: center.x - 80, y: center.y + 420},
+      {x: center.x - 60, y: center.y + 190},
+      {x: center.x - 40, y: center.y + 80},
+      {x: center.x - 20, y: center.y - 10}
+    ],
+    thickness: 28
+  },
+  pulmonary_artery: { color: '#d34b4b', // RV -> lungs
+    pts: [
+      {x: center.x - 20, y: center.y - 30},
+      {x: center.x - 120, y: center.y - 80},
+      {x: center.x - 210, y: center.y - 140},
+      {x: center.x - 260, y: center.y - 220}
+    ],
+    thickness: 20
+  },
+  pulmonary_veins: { color: '#e05e5e', // lungs -> LA (approx spread)
+    pts: [
+      {x: center.x + 290, y: center.y - 160},
+      {x: center.x + 190, y: center.y - 110},
+      {x: center.x + 120, y: center.y - 40},
+      {x: center.x + 30,  y: center.y + 10}
+    ],
+    thickness: 18
+  },
+  aorta: { color: '#e24a4a', // LV -> systemic arch
+    pts: [
+      {x: center.x + 90, y: center.y - 170},
+      {x: center.x + 160, y: center.y - 230},
+      {x: center.x + 260, y: center.y - 260},
+      {x: center.x + 340, y: center.y - 200}
+    ],
+    thickness: 26
+  }
+};
+
+// sample each vessel path into a set of points for particle motion
+for (const key in vessels) {
+  const v = vessels[key];
+  const samples = [];
+  const steps = 280;
+  for (let i=0;i<=steps;i++){
+    const t = i/steps;
+    // treat pts as cubic p0..p3
+    const c = cubic(v.pts[0], v.pts[1], v.pts[2], v.pts[3], t);
+    samples.push(c);
+  }
+  v.path = samples;
+  v.length = samples.length;
+}
+
+// Particle system
+let particles = [];
+function resetParticles(){
+  particles = [];
+  for (const key in vessels){
+    const v = vessels[key];
+    const base = Math.round(24 * densityEl.value); // density factor
+    const count = Math.max(6, Math.round(base * (v.thickness/18)));
+    for (let i=0;i<count;i++){
+      particles.push({
+        vessel: key,
+        pos: Math.random() * v.length,
+        speed: (0.6 + Math.random()*1.6) * Number(flowSpeedEl.value),
+        size: 1 + Math.random()*2,
+        hue: (v.color === '#4da3ff') ? 'ven' : 'art',
+        jitter: Math.random()*0.6 - 0.3
+      });
+    }
+  }
+}
+resetParticles();
+
+// heartbeat timing
+let lastTime = performance.now();
+let accum = 0;
+function beatPhase(now){
+  const bpm = Number(bpmEl.value);
+  const period = 60.0 / bpm; // seconds per beat
+  const t = (now/1000) % period;
+  const phi = (t/period) * Math.PI*2;
+  return phi;
+}
+
+// draw helpers - convert draw-space to canvas space with scale
+function dsx(x){ const rect = canvas.getBoundingClientRect(); const scale = rect.width / W; return x * scale; }
+function dsy(y){ const rect = canvas.getBoundingClientRect(); const scale = rect.width / W; return y * scale; } // keep aspect via width-based scaling
+
+// draw heart silhouette with layered shading
+function drawHeartBase(ctx, beat, now) {
+  // beat: 0..1 contraction fraction (1 relaxed, <1 contracted)
+  // generate a soft gradient fill
+  const rect = canvas.getBoundingClientRect();
+  const scale = rect.width / W;
+  ctx.save();
+  ctx.translate((rect.width - W*scale)/2, (rect.height - H*scale)/2);
+  ctx.scale(scale, scale);
+
+  // heart silhouette path (use cubic-ish connection between points)
+  ctx.beginPath();
+  // We'll create a smooth closed path by using quadratic interpolation between heartOutline points
+  const pts = heartOutline;
+  // Move to first point
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i=0;i<pts.length;i++){
+    const p = pts[i];
+    const nxt = pts[(i+1)%pts.length];
+    // control mid
+    const cx = (p.x + nxt.x)/2;
+    const cy = (p.y + nxt.y)/2;
+    ctx.quadraticCurveTo(p.x, p.y, cx, cy);
+  }
+  ctx.closePath();
+
+  // dynamic deformation: apply a subtle vertical squeeze for ventricles depending on beat
+  // Achieve this by drawing to an offscreen canvas, then scaling when copying — for visual simplicity we instead use globalScale on whole heart:
+  const globalScale = 1 - (1 - Number(beatStrengthEl.value)) * (1 - beat); // beat inverts: contracted lower
+  ctx.save();
+  // soft shadow
+  ctx.shadowBlur = 40;
+  ctx.shadowColor = "rgba(10,10,10,0.8)";
+
+  // layered fills: deeper red, veins tint, tissue highlight with gradient
+  const g = ctx.createLinearGradient(center.x, center.y-250, center.x, center.y+260);
+  g.addColorStop(0, '#7a1515');
+  g.addColorStop(0.4, '#c02b2b');
+  g.addColorStop(0.65, '#9b1414');
+  g.addColorStop(1, '#4b0b0b');
+
+  // fill main silhouette with gradient
+  ctx.fillStyle = g;
+  // apply slight transform for beat (scale around a point near the ventricles)
+  ctx.translate(center.x, center.y+40);
+  ctx.scale(globalScale, 1 - (1-globalScale)*0.8); // vertical emphasis
+  ctx.translate(-center.x, -(center.y+40));
+  ctx.fill();
+
+  // soft tissue top highlight using composite
+  ctx.globalCompositeOperation = 'lighter';
+  const glow = ctx.createRadialGradient(center.x - 40, center.y - 120, 20, center.x, center.y - 70, 260);
+  glow.addColorStop(0, 'rgba(255,210,210,0.12)');
+  glow.addColorStop(0.6, 'rgba(255,90,90,0.05)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fill();
+
+  // subtle veins/texture strokes (use a loop of thin strokes across shape)
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(20,10,10,0.12)';
+  ctx.stroke();
+
+  // draw inner muscular striations (curved lines)
+  for (let i=-1;i<=2;i++){
+    ctx.beginPath();
+    const offset = i*18;
+    ctx.moveTo(center.x - 40 + offset, center.y + 200);
+    ctx.quadraticCurveTo(center.x + 10 + offset, center.y + 30, center.x + 82 + offset, center.y - 140);
+    ctx.strokeStyle = 'rgba(0,0,0,0.06)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // restore transforms
+  ctx.restore();
+
+  // Add inner highlights (specular)
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const spec = ctx.createRadialGradient(center.x + 50, center.y - 150, 10, center.x + 50, center.y - 150, 160);
+  spec.addColorStop(0, 'rgba(255,255,255,0.28)');
+  spec.addColorStop(0.45, 'rgba(255,255,255,0.06)');
+  spec.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = spec;
+  ctx.clip(); // clip to existing silhouette
+  ctx.fill();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+// draw vessels as tubes
+function drawVessels(ctx) {
+  const rect = canvas.getBoundingClientRect();
+  const scale = rect.width / W;
+  ctx.save();
+  ctx.translate((rect.width - W*scale)/2, (rect.height - H*scale)/2);
+  ctx.scale(scale, scale);
+
+  for (const key in vessels){
+    const v = vessels[key];
+    // draw thick blurred tube with stroke + smaller core line
+    ctx.lineWidth = v.thickness;
+    ctx.lineCap = 'round';
+    // outer blurred glow
+    ctx.strokeStyle = hexToRgba(v.color, 0.18);
+    ctx.shadowColor = hexToRgba(v.color, 0.18);
+    ctx.shadowBlur = 18;
+    drawPathPoints(ctx, v.path);
+    ctx.stroke();
+
+    // inner core
+    ctx.lineWidth = Math.max(3, v.thickness*0.36);
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = v.color;
+    drawPathPoints(ctx, v.path);
+    ctx.stroke();
+
+    // small dashed highlights (directional)
+    ctx.lineWidth = 1;
+    ctx.setLineDash([8,10]);
+    ctx.strokeStyle = hexToRgba('#ffffff', 0.05);
+    drawPathPoints(ctx, v.path);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  ctx.restore();
+}
+
+// helper: draw path from sampled polyline
+function drawPathPoints(ctx, pts){
+  ctx.beginPath();
+  for (let i=0;i<pts.length;i++){
+    const p = pts[i];
+    if (i===0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  }
+}
+
+// color helpers
+function hexToRgba(hex, a=1){
+  const c = hex.replace('#','');
+  const r = parseInt(c.substring(0,2),16);
+  const g = parseInt(c.substring(2,4),16);
+  const b = parseInt(c.substring(4,6),16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+// update + draw particles
+function updateParticles(dt, beat) {
+  // dt in seconds
+  for (let p of particles){
+    const v = vessels[p.vessel];
+    // speed modified by beat phase (systole pushes venous flow etc)
+    const beatFactor = 1 + (1 - beat) * (Number(beatStrengthEl.value)); // more push when contracted
+    p.pos += p.speed * dt * 60 * Number(flowSpeedEl.value) * beatFactor;
+    // loop and respawn logic: wrap-around when reaching end
+    if (p.pos >= v.length - 2) {
+      p.pos = Math.random()*6; // respawn near start
+      p.size = 1 + Math.random()*2;
+      p.speed = (0.6 + Math.random()*1.6) * Number(flowSpeedEl.value);
+    }
+  }
+}
+
+// draw particles mapped to vessel path coordinates
+function drawParticles(ctx) {
+  const rect = canvas.getBoundingClientRect();
+  const scale = rect.width / W;
+  ctx.save();
+  ctx.translate((rect.width - W*scale)/2, (rect.height - H*scale)/2);
+  ctx.scale(scale, scale);
+
+  for (let p of particles){
+    const v = vessels[p.vessel];
+    const idx = Math.floor(clamp(p.pos, 0, v.length-1));
+    const pt = v.path[idx];
+    // jitter perpendicular to path (approx using next point)
+    const next = v.path[Math.min(v.length-1, idx+1)];
+    const dx = next.x - pt.x, dy = next.y - pt.y;
+    const len = Math.hypot(dx,dy) || 1;
+    // normal vector
+    const nx = -dy/len, ny = dx/len;
+    const jitter = p.jitter * 6;
+    const px = pt.x + nx * jitter;
+    const py = pt.y + ny * jitter;
+
+    // color
+    let color = (p.hue === 'ven') ? 'rgba(77,163,255,0.95)' : 'rgba(226,74,74,0.96)';
+    // animate slightly brighter pulses
+    const pulse = 0.25 + 0.75 * Math.abs(Math.sin((p.pos/10) + performance.now()/400));
+    // draw
+    ctx.beginPath();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.95 * pulse;
+    ctx.arc(px, py, p.size * (1 + 0.4*p.speed), 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.restore();
+}
+
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+
+// main loop
+function render(now){
+  if (!running) { requestAnimationFrame(render); return; }
+  const dt = Math.min(0.05, (now - lastTime)/1000 || 0.016); // seconds
+  lastTime = now;
+
+  // compute beat phase; beat variable 0..1 where 0 contracted (systole), 1 relaxed (diastole)
+  const phi = beatPhase(now);
+  // create realistic contraction waveform: rapid squeeze then slower relax (approx)
+  const beatWave = (Math.sin(phi) + 1) / 2; // 0..1 sin
+  // convert to systolic emphasis: quick drop near peak
+  const beat = Math.pow(beatWave, 0.6); // skewed
+  const contraction = 1 - (1 - Number(beatStrengthEl.value)) * (1 - beat); // 1 -> relaxed
+
+  // background clear
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  // draw vessels first (beneath tissue)
+  drawVessels(ctx);
+
+  // draw heart base (silhouette + shading). pass contraction fraction (1 relaxed -> 0 contracted)
+  drawHeartBase(ctx, contraction, now);
+
+  // draw overlay vessels again for intersections (so vessels appear both over and under tissue naturally)
+  // small overhead: we draw thinner inner cores to appear on top
+  const rect = canvas.getBoundingClientRect();
+  const scale = rect.width / W;
+  ctx.save();
+  ctx.translate((rect.width - W*scale)/2, (rect.height - H*scale)/2);
+  ctx.scale(scale, scale);
+  for (const key in vessels){
+    const v = vessels[key];
+    ctx.lineWidth = Math.max(3, v.thickness*0.26);
+    ctx.strokeStyle = v.color;
+    drawPathPoints(ctx, v.path);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // update particle system and draw
+  updateParticles(dt, beat);
+  drawParticles(ctx);
+
+  // anatomical labels (simple)
+  drawLabels(ctx);
+
+  requestAnimationFrame(render);
+}
+function drawLabels(ctx){
+  ctx.save();
+  ctx.font = '14px system-ui';
+  ctx.fillStyle = 'rgba(240,240,250,0.85)';
+  // Right Atrium
+  ctx.fillText('Right Atrium (RA)', dsx(center.x - 120), dsy(center.y - 20));
+  ctx.fillText('Left Atrium (LA)', dsx(center.x + 60), dsy(center.y - 60));
+  ctx.fillText('Right Ventricle (RV)', dsx(center.x - 120), dsy(center.y + 140));
+  ctx.fillText('Left Ventricle (LV)', dsx(center.x + 70), dsy(center.y + 165));
+  // Vessels labels
+  ctx.fillStyle = 'rgba(200,200,210,0.75)';
+  ctx.fillText('SVC', dsx(vessels.svc.path[vessels.svc.length-1].x - 20), dsy(vessels.svc.path[vessels.svc.length-1].y - 10));
+  ctx.fillText('IVC', dsx(vessels.ivc.path[0].x - 10), dsy(vessels.ivc.path[0].y + 10));
+  ctx.fillText('Pulmonary Artery', dsx(vessels.pulmonary_artery.path[2].x - 110), dsy(vessels.pulmonary_artery.path[2].y - 20));
+  ctx.fillText('Aorta', dsx(vessels.aorta.path[3].x - 30), dsy(vessels.aorta.path[3].y - 20));
+  ctx.restore();
+}
+
+// initial call
+requestAnimationFrame(render);
+
+// UI interactivity: update particle density when slider changes
+densityEl.addEventListener('input', ()=> { resetParticles(); });
+flowSpeedEl.addEventListener('input', ()=> { for (let p of particles) p.speed *= 0.99 + 0.02*Math.random(); });
+bpmEl.addEventListener('input', ()=> {});
+beatStrengthEl.addEventListener('input', ()=> {});
+
+// helper: recompute particles on window focus (robustness)
+window.addEventListener('focus', ()=> resetParticles());
+
+// utility: periodically refresh particles to match density slider
+setInterval(() => {
+  const desiredFactor = Number(densityEl.value);
+  // simple heuristic: if very different, reset
+  if (Math.abs(desiredFactor - 0.8) > 0.4) resetParticles();
+}, 3500);
+
+</script>
+</body>
+</html>
